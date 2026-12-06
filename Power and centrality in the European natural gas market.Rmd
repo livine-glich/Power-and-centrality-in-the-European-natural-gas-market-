@@ -1,0 +1,191 @@
+---
+title: "Power and centrality in the European natural gas market"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+
+## Introduction
+
+This report investigates the **European natural gas pipeline network**, where vertices represent **24 European and North African countries** and edges represent **cross-border gas pipelines** weighted by their maximum daily gas flow capacity ($Mm^3/\text{day}$).
+
+Following the recursive centrality framework, we address the three tasks of the challenge:
+
+1. Compute and compare Katz centrality and Power on the gas network.
+2. Identify powerful countries that are not central and central countries that are not powerful.
+3. Plot the network with node size proportional to centrality and power and edge width proportional to gas flow.
+
+---
+
+## Data Loading and Network Construction
+
+We load the GraphML XML encoding of the European gas pipeline network (`data/gas.xml`) directly with `igraph`, alongside the iterative function for **Power** with diagonal perturbation.
+
+```{r}
+library(igraph)
+
+# Load the undirected weighted graph from XML (GraphML format)
+g = read_graph("data/gas.xml", format = "graphml")
+
+# Iterative Power function (with diagonal perturbation)
+powerCentrality = function(A, t = 20, damping = 0.15) {
+  n = nrow(A)
+  Ad = A + diag(damping * max(A), n)
+  x = rep(1, n)
+  for (i in 1:t) {
+    x = 1 / as.vector(Ad %*% x)
+    x = x / sum(x)
+  }
+  return(x)
+}
+
+vcount(g)
+ecount(g)
+```
+
+---
+
+## 1. Compute and Compare Katz Centrality and Power
+
+* **Katz centrality** follows the thesis that a node is important if it is linked from other important nodes or if it is highly linked.
+* **Power** follows the opposite logic: a node is powerful if it is connected to weak or dependent nodes that have few alternative partners.
+
+```{r}
+# Weighted adjacency matrix
+A = as_adjacency_matrix(g, attr = "flow", sparse = FALSE)
+
+# Katz centrality (alpha = 0.85 / spectral radius)
+eig = eigen(A)$values
+r = max(abs(eig))
+alpha = 0.85 / r
+katz = alpha_centrality(g, alpha = alpha, exo = 1, weights = E(g)$flow)
+katz = katz / sum(katz)
+
+# Power centrality
+power = powerCentrality(A, t = 20, damping = 0.15)
+
+# Summary data frame
+df = data.frame(
+  Country = V(g)$name,
+  Code    = V(g)$code,
+  Degree  = degree(g),
+  Flow    = strength(g, weights = E(g)$flow),
+  Katz    = round(katz, 4),
+  Power   = round(power, 4),
+  stringsAsFactors = FALSE
+)
+rownames(df) = NULL
+
+# Correlation between Katz centrality and Power
+cor_pearson  = round(cor(df$Katz, df$Power, method = "pearson"), 4)
+cor_spearman = round(cor(df$Katz, df$Power, method = "spearman"), 4)
+
+cor_pearson
+cor_spearman
+
+# Full table sorted by Katz centrality
+df_sorted = df[order(-df$Katz), ]
+df_sorted
+```
+
+### Interpretation
+
+* **Inverse relationship between centrality and power:** Both the Pearson (`r cor_pearson`) and Spearman (`r cor_spearman`) correlations are negative, showing that Katz centrality and bargaining power capture fundamentally opposite structural roles in the gas grid.
+* **Core transit hubs dominate Katz centrality:** Countries situated along the main East–West gas corridor—such as **Ukraine**, **Slovakia**, **Russia**, and **Germany**—accumulate the highest Katz centrality because they handle large gas volumes and connect directly to other major hubs.
+
+---
+
+## 2. Powerful vs. Central Countries
+
+To highlight the contrast between the two metrics, we compare the top-ranked countries for **Katz centrality** and **Power**, and inspect their positions on a scatter plot.
+
+```{r}
+# Top 5 by Katz centrality
+top_katz = head(df[order(-df$Katz), c("Country", "Degree", "Flow", "Katz", "Power")], 5)
+top_katz
+
+# Top 5 by Power
+top_power = head(df[order(-df$Power), c("Country", "Degree", "Flow", "Katz", "Power")], 5)
+top_power
+
+# Scatter plot: Katz vs Power
+plot(df$Katz, df$Power,
+     pch = 19, col = "steelblue",
+     xlab = "Normalized Katz Centrality",
+     ylab = "Normalized Power",
+     main = "Katz Centrality vs. Power",
+     xlim = c(0, max(df$Katz) * 1.15),
+     ylim = c(0, max(df$Power) * 1.1))
+text(df$Katz, df$Power, labels = df$Code, pos = 3, cex = 0.75)
+abline(v = median(df$Katz), lty = 2, col = "gray")
+abline(h = median(df$Power), lty = 2, col = "gray")
+```
+
+### Interpretation
+
+* **Central countries that are NOT powerful (Bottom-Right Quadrant):**
+  * **Ukraine (UA)** (`Katz = 0.1439`, `Power = 0.0120`), **Germany (DE)** (`Katz = 0.0591`, `Power = 0.0108`), **Slovakia (SK)** (`Katz = 0.1004`, `Power = 0.0207`), **Russia (RU)** (`Katz = 0.1185`, `Power = 0.0271`), and **Belarus (BY)** (`Katz = 0.0555`, `Power = 0.0309`) achieve the highest Katz centrality because massive gas volumes flow through their interconnected hubs. However, their **Power is low** because they are strongly linked to other major hubs rather than dependent peripheral endpoints.
+* **Powerful countries that are NOT central (Top-Left Quadrant):**
+  * **Finland (FI)** (`Power = 0.0684`), **Hungary (HU)** (`Power = 0.0658`), **Ireland (IE)** (`Power = 0.0658`), **Libya (LY)** (`Power = 0.0651`), **Denmark (DK)** (`Power = 0.0641`), and **Switzerland (CH)** (`Power = 0.0623`) lie at the periphery of the network with low flow volumes and low Katz centrality. Because they represent terminal endpoints or rely on very few bilateral links (for example, Ireland connects only to the UK, and Finland connects only to Russia), they exhibit high structural **Power** relative to their low centrality. **Romania (RO)** (`Power = 0.0699`) achieves the highest overall power score for the same structural reason, despite having only moderate Katz centrality (`0.0308`).
+
+---
+
+## 3. Network Visualization (Centrality vs. Power)
+
+Finally, we plot the gas pipeline network side by side using the exact same layout so that node sizes can be directly compared:
+* **Left:** Node size proportional to **Katz centrality**.
+* **Right:** Node size proportional to **Power**.
+* **Edge width:** Proportional to **gas flow** in both plots.
+
+```{r}
+set.seed(42)
+coords = layout_with_fr(g)
+
+size_katz  = 6 + 160 * df$Katz
+size_power = 6 + 160 * df$Power
+edge_w     = 0.5 + 7 * (E(g)$flow / max(E(g)$flow))
+
+par(mfrow = c(1, 2))
+
+# Plot 1: Katz centrality
+plot(g,
+     layout = coords,
+     vertex.size = size_katz,
+     vertex.color = "lightblue",
+     vertex.label = V(g)$code,
+     vertex.label.cex = 0.75,
+     edge.width = edge_w,
+     edge.color = "gray50",
+     main = "Katz Centrality")
+
+# Plot 2: Power
+plot(g,
+     layout = coords,
+     vertex.size = size_power,
+     vertex.color = "salmon",
+     vertex.label = V(g)$code,
+     vertex.label.cex = 0.75,
+     edge.width = edge_w,
+     edge.color = "gray50",
+     main = "Power")
+
+# Reset plotting layout
+par(mfrow = c(1, 1))
+```
+
+### Interpretation
+
+* **Katz centrality (left):** The largest nodes cluster along the thick, high-capacity East–West corridor (**RU – UA – SK – CZ – DE**), reflecting high throughput and structural integration.
+* **Power (right):** Visual prominence shifts dramatically outward toward peripheral and terminal nodes (**RO, FI, HU, IE, LY, DK, CH**), whereas high-volume central hubs (**UA, DE, SK, RU**) shrink to small circles.
+
+---
+
+## Conclusion
+
+Comparing **Katz centrality** and **Power** on the European natural gas pipeline network reveals two complementary dimensions of network position:
+
+1. **Katz centrality captures flow integration:** Transit countries like **Ukraine, Slovakia, the Czech Republic, and Germany** are central because large volumes of gas flow through them between major hubs.
+2. **Power captures structural exclusivity:** Peripheral endpoints and upstream suppliers connected to dependent neighbors hold high bargaining leverage despite lower overall flow volumes.
